@@ -34,3 +34,18 @@ Short records of the important choices and the reasons for them.
 ## ADR-004: Times in UTC, clinic time zone in configuration
 
 **Decision.** Store every instant as UTC (`DATETIME(6)`). Store weekly working hours as local wall-clock times plus the clinic's IANA time zone id (e.g. `Asia/Manila`), and convert per date when computing availability, so DST transitions in other zones are handled correctly.
+
+## ADR-005: Hand-written JWT + rotating refresh tokens instead of ASP.NET Core Identity endpoints
+
+**Context.** ASP.NET Core Identity's built-in API endpoints issue opaque tokens and bring many tables and features this API does not need. Writing the token flow by hand, with the framework's own building blocks, shows the security reasoning explicitly.
+
+**Decision.**
+- **Passwords** are hashed with ASP.NET Core's `PasswordHasher<T>` (PBKDF2 with a salt; transparently re-hashed when the algorithm is upgraded). Rule: 10–128 characters, no forced character classes (NIST SP 800-63B).
+- **Access tokens** are JWTs signed with HMAC-SHA256 and valid for 15 minutes. They carry `sub`, `email`, `name` and `role`.
+- **Refresh tokens** are 256-bit random values valid for 14 days. Only their SHA-256 hash is stored, and each one is **single-use**. Every login starts a token *family*, and presenting an already-used token revokes the whole family, which protects against a stolen token being replayed.
+- **Concurrency:** a refresh token is claimed with one conditional `UPDATE … WHERE UsedUtc IS NULL`, so if two requests race with the same token, exactly one wins. The other is treated as reuse.
+- **Brute force:** 5 failed logins lock the account for 15 minutes, and `/api/auth/*` is rate-limited per IP (10 requests/minute by default).
+- **No user enumeration on login:** an unknown email, a wrong password and a locked account all return the same 401 message. Registration does reveal that an email is taken (409). That is an accepted trade-off, because it helps genuine users and is rate-limited.
+- **Admins** are never created by public sign-up. The first admin is seeded from configuration (`SeedAdmin:*`), supplied as environment variables or secrets.
+
+**Consequences.** Access tokens can't be revoked before they expire (15 minutes at most), which is the usual JWT trade-off. Refresh-token revocation covers logout and theft.

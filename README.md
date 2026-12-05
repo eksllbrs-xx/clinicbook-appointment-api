@@ -7,22 +7,27 @@
 
 A REST API for clinic appointment booking, built with **ASP.NET Core 10** and **MySQL**. Patients find free time slots and book them; staff manage services and schedules. The database itself **guarantees that a practitioner can never be double-booked**, even when two requests arrive at the same moment.
 
-> **Project status: 🚧 in development (week 1 of 4).** The project skeleton, CI, Docker setup and health checks are done. Authentication is next. See the [roadmap](#roadmap).
+> **Project status: 🚧 in development (week 1 of 4).** The skeleton, CI, Docker setup, health checks and **authentication** are done. Services and schedules are next. See the [roadmap](#roadmap).
 
 ## Why this project
 
 Small clinics often book by phone or spreadsheet, which leads to double bookings, unclear availability and no cancellation policy. The interesting engineering problem is **concurrency**. "Check whether the slot is free, then insert" is a race condition. ClinicBook solves it with a slot-occupancy table whose primary key makes overlapping bookings impossible ([ADR-002](docs/decisions.md#adr-002-prevent-double-booking-with-a-slot-occupancy-table-and-a-primary-key)).
 
-## Planned features
+## Features
 
-- JWT authentication with refresh-token rotation, account lockout and rate limiting
-- Roles: **Admin**, **Practitioner**, **Patient**
+**Done**
+- JWT access tokens (15 min) + **single-use rotating refresh tokens** with reuse detection: replaying an old token revokes the whole token family
+- Refresh is **race-safe**: concurrent refreshes with the same token succeed exactly once (one conditional `UPDATE`)
+- Account lockout after 5 failed logins, per-IP rate limiting on `/api/auth/*`, and a single generic error message, so login can't be used to discover which emails are registered
+- Roles: **Admin**, **Practitioner**, **Patient**; public sign-up only creates patients, and the first admin is seeded from configuration
+
+**Planned**
 - Services, practitioners, weekly working hours and leave/exceptions
 - Availability search that computes free slots, time-zone aware (UTC storage)
 - Booking, rescheduling and cancellation with clinic policies
 - Background email-confirmation queue and audit log
 
-Full details: [requirements](docs/requirements.md) · [architecture & ERD](docs/architecture.md) · [design decisions](docs/decisions.md)
+Design notes: [auth design (ADR-005)](docs/decisions.md#adr-005-hand-written-jwt--rotating-refresh-tokens-instead-of-aspnet-core-identity-endpoints) · [requirements](docs/requirements.md) · [architecture & ERD](docs/architecture.md) · [design decisions](docs/decisions.md)
 
 ## Tech stack
 
@@ -46,6 +51,29 @@ tests/
 docs/                       # requirements, architecture, decision records
 ```
 
+## API (so far)
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| POST | `/api/auth/register` | public | Create a patient account → `201` / `409` if the email is taken / `400` validation errors |
+| POST | `/api/auth/login` | public | Email + password → access token + refresh token |
+| POST | `/api/auth/refresh` | public | Exchange a refresh token for a new pair (single use) |
+| POST | `/api/auth/logout` | signed in | Revoke a refresh token (and its family) |
+| GET | `/api/auth/me` | signed in | The current user |
+| GET | `/api/users?page&pageSize` | admin | Paged list of users |
+| GET | `/health`, `/health/ready` | public | Liveness / readiness (checks MySQL) |
+
+All errors use [RFC 9457 ProblemDetails](https://www.rfc-editor.org/rfc/rfc9457). Full interactive docs are at `/scalar` when running in Development. Use the **Authorize** button with the `accessToken` from login.
+
+Example:
+
+```bash
+curl -X POST localhost:8080/api/auth/register -H "Content-Type: application/json" \
+  -d '{"email":"ana@example.com","password":"a-long-passphrase","fullName":"Ana Cruz"}'
+curl -X POST localhost:8080/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"ana@example.com","password":"a-long-passphrase"}'
+```
+
 ## Getting started
 
 ### Option A — Docker Compose (easiest)
@@ -55,7 +83,7 @@ Requires Docker.
 ```bash
 git clone https://github.com/eksllbrs-xx/clinicbook-appointment-api.git
 cd clinicbook-appointment-api
-cp .env.example .env        # then edit the passwords in .env
+cp .env.example .env        # then edit the passwords and the JWT signing key in .env
 docker compose up --build
 ```
 
@@ -71,7 +99,10 @@ Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download) and a MySQL 8.
 cd src/ClinicBook.Api
 dotnet user-secrets init
 dotnet user-secrets set "ConnectionStrings:ClinicDb" "Server=localhost;Port=3306;Database=clinicbook;User=clinicbook;Password=<your password>"
-dotnet run
+dotnet user-secrets set "Jwt:SigningKey" "$(openssl rand -base64 48)"
+dotnet user-secrets set "SeedAdmin:Email" "admin@clinicbook.local"
+dotnet user-secrets set "SeedAdmin:Password" "<a long admin password>"
+dotnet run                  # Development applies database migrations on startup
 ```
 
 ### Configuration
@@ -79,7 +110,15 @@ dotnet run
 | Setting | Environment variable | Description |
 |---|---|---|
 | `ConnectionStrings:ClinicDb` | `ConnectionStrings__ClinicDb` | MySQL connection string (required) |
+| `Jwt:SigningKey` | `Jwt__SigningKey` | HMAC key, ≥ 32 bytes (required) |
+| `Jwt:AccessTokenMinutes` / `Jwt:RefreshTokenDays` | `Jwt__…` | Token lifetimes (15 min / 14 days) |
+| `Auth:MaxFailedLogins` / `Auth:LockoutMinutes` | `Auth__…` | Lockout policy (5 / 15 min) |
+| `Auth:RateLimitPermitLimit` / `Auth:RateLimitWindowSeconds` | `Auth__…` | Auth rate limit per IP (10 / 60 s) |
+| `SeedAdmin:Email` / `SeedAdmin:Password` | `SeedAdmin__…` | First admin account, created if missing |
+| `Database:MigrateOnStartup` | `Database__MigrateOnStartup` | Apply EF migrations at startup (on in Development) |
 | `Serilog:MinimumLevel:Default` | `Serilog__MinimumLevel__Default` | Log level (default `Information`) |
+
+The app refuses to start if the signing key is missing or shorter than 32 bytes.
 
 Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secrets or environment variables otherwise.
 
@@ -89,14 +128,18 @@ Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secre
 dotnet test
 ```
 
-The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: 12 unit tests + 4 integration tests.
+The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **37 tests** (18 unit + 19 integration). Highlights:
+- the lockout rules, the time-range overlap logic and token expiry are covered by unit tests
+- the integration tests check validation errors, the generic login error, lockout and unlock (using a fake clock), refresh rotation, reuse detection, **a 5-way concurrent refresh race**, forged-token rejection, role-based access and rate limiting
+
+Each test app gets its own fresh MySQL database, so tests never share data.
 
 ## Roadmap
 
 - [x] Requirements, architecture and decision records
 - [x] Solution skeleton, health checks, ProblemDetails, logging
 - [x] Docker Compose stack and CI pipeline
-- [ ] Authentication & authorisation
+- [x] Authentication & authorisation
 - [ ] Services, practitioners and schedules
 - [ ] Availability search and concurrency-safe booking
 - [ ] Booking policies, audit log, email queue
