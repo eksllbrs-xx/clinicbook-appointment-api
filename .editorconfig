@@ -1,0 +1,16 @@
+root = true
+
+[*]
+indent_style = space
+insert_final_newline = true
+charset = utf-8
+
+[*.cs]
+indent_size = 4
+
+[*.{json,yml,yaml,csproj,props}]
+indent_size = 2
+
+# Test method names use underscores for readability (Method_condition_expectation).
+[tests/**.cs]
+dotnet_diagnostic.CA1707.severity = none

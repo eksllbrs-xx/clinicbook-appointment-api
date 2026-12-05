@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ClinicBook.Api/ClinicBook.Api.csproj" />
+    <Project Path="src/ClinicBook.Domain/ClinicBook.Domain.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ClinicBook.IntegrationTests/ClinicBook.IntegrationTests.csproj" />
+    <Project Path="tests/ClinicBook.UnitTests/ClinicBook.UnitTests.csproj" />
+  </Folder>
+</Solution>
