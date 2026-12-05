@@ -1,4 +1,5 @@
 using System.Net;
+using ClinicBook.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
@@ -15,6 +16,7 @@ public sealed class ReadinessFailureTests
             b.UseEnvironment("Testing");
             b.UseSetting("ConnectionStrings:ClinicDb",
                 "Server=127.0.0.1;Port=1;Database=none;User=none;Password=none;Connection Timeout=2");
+            b.UseSetting("Jwt:SigningKey", ClinicApiFactory.TestSigningKey);
         });
         var client = factory.CreateClient();
 
