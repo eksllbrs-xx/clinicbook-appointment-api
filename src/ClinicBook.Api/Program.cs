@@ -1,5 +1,8 @@
+using System.Text.Json.Serialization;
 using ClinicBook.Api.Data;
 using ClinicBook.Api.Features.Auth;
+using ClinicBook.Api.Features.Practitioners;
+using ClinicBook.Api.Features.Services;
 using ClinicBook.Api.Features.Users;
 using ClinicBook.Api.Infrastructure;
 using ClinicBook.Api.Infrastructure.Auth;
@@ -27,10 +30,13 @@ builder.Services.AddSingleton(TimeProvider.System);
 
 // Every error response uses the RFC 9457 ProblemDetails format.
 builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<DomainValidationExceptionHandler>();
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddValidation();
 builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
 builder.Services.AddClinicHealthChecks();
 builder.Services.AddClinicAuth();
+builder.Services.AddClinicSettings();
 
 var app = builder.Build();
 
@@ -51,6 +57,9 @@ if (app.Environment.IsDevelopment())
 app.MapClinicHealthChecks();
 app.MapAuthEndpoints();
 app.MapUserEndpoints();
+app.MapServiceEndpoints();
+app.MapPractitionerEndpoints();
+app.MapScheduleEndpoints();
 
 app.Run();
 
