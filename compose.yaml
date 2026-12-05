@@ -26,6 +26,9 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__ClinicDb: "Server=mysql;Port=3306;Database=${MYSQL_DATABASE:-clinicbook};User=${MYSQL_USER:-clinicbook};Password=${MYSQL_PASSWORD}"
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?set it in .env}
+      SeedAdmin__Email: ${SEED_ADMIN_EMAIL:-}
+      SeedAdmin__Password: ${SEED_ADMIN_PASSWORD:-}
     ports:
       - "${API_PORT:-8080}:8080"
 
