@@ -1,0 +1,110 @@
+# ClinicBook — Architecture
+
+## 1. System overview
+
+```mermaid
+flowchart LR
+    Client[API client / future React app] -->|HTTPS + JWT| Api
+    subgraph Api[ClinicBook.Api · ASP.NET Core 10]
+        EP[Endpoints<br/>auth · services · schedules · availability · bookings]
+        MW[Middleware<br/>ProblemDetails · rate limiting · auth]
+        BG[Background worker<br/>email queue]
+        DATA[EF Core DbContext]
+    end
+    EP --> DOM[ClinicBook.Domain<br/>entities · slot calculator · booking rules]
+    EP --> DATA
+    BG --> SINK[(Email sink<br/>log in v1)]
+    DATA --> DB[(MySQL 8.4)]
+```
+
+## 2. Project structure
+
+Two production projects. That is enough to keep business rules testable without the ceremony of a four-layer "clean architecture" for an app this size (see [decisions.md](decisions.md), ADR-001).
+
+```
+ClinicBook.slnx
+src/
+  ClinicBook.Domain/            # pure C#, no framework dependencies
+    Entities/                   # User, Practitioner, Service, Booking, ...
+    Scheduling/                 # SlotCalculator, TimeRange, clinic-time helpers
+    Errors/                     # DomainException + error codes
+  ClinicBook.Api/
+    Program.cs                  # composition root
+    Features/                   # one folder per feature (vertical slices)
+      Auth/  Services/  Practitioners/  Schedules/  Availability/  Bookings/
+    Data/                       # ClinicDbContext, EF configurations, migrations, seeding
+    Infrastructure/             # JWT, password hashing, email queue, error handling
+tests/
+  ClinicBook.UnitTests/         # domain rules (fast, no I/O)
+  ClinicBook.IntegrationTests/  # full HTTP pipeline + real MySQL via Testcontainers
+docs/
+```
+
+## 3. Database design
+
+```mermaid
+erDiagram
+    USERS ||--o{ REFRESH_TOKENS : has
+    USERS ||--o| PRACTITIONERS : "is (optional)"
+    PRACTITIONERS ||--o{ PRACTITIONER_SERVICES : offers
+    SERVICES ||--o{ PRACTITIONER_SERVICES : "offered by"
+    PRACTITIONERS ||--o{ WORKING_HOURS : works
+    PRACTITIONERS ||--o{ SCHEDULE_EXCEPTIONS : "is away"
+    PRACTITIONERS ||--o{ BOOKINGS : attends
+    USERS ||--o{ BOOKINGS : "books (patient)"
+    SERVICES ||--o{ BOOKINGS : for
+    BOOKINGS ||--o{ BOOKING_SLOTS : occupies
+    BOOKINGS ||--o{ AUDIT_LOG : "changes recorded"
+
+    USERS { guid Id PK; string Email UK; string PasswordHash; string FullName; string Role; int FailedLogins; datetime LockoutEndUtc }
+    REFRESH_TOKENS { guid Id PK; guid UserId FK; string TokenHash UK; guid FamilyId; datetime ExpiresUtc; datetime UsedUtc; datetime RevokedUtc }
+    PRACTITIONERS { guid Id PK; guid UserId FK,UK; string Title; bool IsActive }
+    SERVICES { guid Id PK; string Name UK; int DurationMinutes; decimal Price; bool IsActive }
+    PRACTITIONER_SERVICES { guid PractitionerId PK,FK; guid ServiceId PK,FK }
+    WORKING_HOURS { guid Id PK; guid PractitionerId FK; int DayOfWeek; time StartLocal; time EndLocal }
+    SCHEDULE_EXCEPTIONS { guid Id PK; guid PractitionerId FK; datetime StartUtc; datetime EndUtc; string Reason }
+    BOOKINGS { guid Id PK; guid PractitionerId FK; guid PatientId FK; guid ServiceId FK; datetime StartUtc; datetime EndUtc; string Status; string Notes; bytes RowVersion }
+    BOOKING_SLOTS { guid PractitionerId PK; datetime SlotStartUtc PK; guid BookingId FK }
+    AUDIT_LOG { long Id PK; guid BookingId FK; guid ActorId; string Action; datetime AtUtc; json Details }
+```
+
+**Key constraints and indexes**
+- `BOOKING_SLOTS (PractitionerId, SlotStartUtc)` is the **primary key**. Every active booking inserts one row per 15-minute block it covers, so two overlapping bookings would need the same key, and MySQL rejects the second one even when both requests arrive at the same moment. See ADR-002.
+- `BOOKINGS (PractitionerId, StartUtc)` and `(PatientId, StartUtc)` indexes for schedule and "my bookings" queries.
+- `USERS.Email` unique; `REFRESH_TOKENS.TokenHash` unique.
+- Cancelling a booking deletes its slot rows (in the same transaction), which frees the time.
+
+## 4. API sketch (v1)
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| POST | `/api/auth/register` | public | Patient sign-up |
+| POST | `/api/auth/login` | public | Get access + refresh token |
+| POST | `/api/auth/refresh` | public | Rotate refresh token |
+| POST | `/api/auth/logout` | any | Revoke refresh token |
+| GET | `/api/auth/me` | any | Current user |
+| GET/POST/PUT | `/api/services` | GET public, write admin | Service catalogue |
+| GET/POST | `/api/practitioners` | GET public, POST admin | Practitioners + their services |
+| PUT | `/api/practitioners/{id}/working-hours` | admin / self | Replace weekly hours |
+| POST/DELETE | `/api/practitioners/{id}/exceptions` | admin / self | Leave and days off |
+| GET | `/api/availability?serviceId&date&practitionerId?` | public | Free start times |
+| POST | `/api/bookings` | patient | Book (409 on conflict) |
+| GET | `/api/bookings` | any (scoped) | List with filters + paging |
+| GET | `/api/bookings/{id}` | owner / practitioner / admin | Details |
+| POST | `/api/bookings/{id}/reschedule` | owner / admin | Move to a new time |
+| POST | `/api/bookings/{id}/cancel` | owner / admin | Cancel within policy |
+| POST | `/api/bookings/{id}/complete` · `/no-show` | practitioner / admin | Close out |
+| GET | `/health` · `/health/ready` | public | Liveness / readiness |
+
+## 5. Development plan
+
+| Week | Milestone | Done when |
+|---|---|---|
+| 1 | **Skeleton** | Solution builds, health checks work, MySQL in Docker Compose, CI green, one integration test against real MySQL |
+| 1 | **Auth** | Register/login/refresh/logout/me, lockout, rate limit, role policies, unit + integration tests |
+| 2 | **Catalogue & schedules** | Services, practitioners, working hours, exceptions, admin seeding |
+| 2–3 | **Availability & booking** | SlotCalculator unit-tested (DST included), booking with slot-row locking, concurrency test proving no double booking |
+| 3 | **Policies & lifecycle** | Lead time, horizon, cancel window, reschedule, complete/no-show, audit log, email queue worker |
+| 3 | **Hardening** | ProblemDetails everywhere, logging review, indexes, coverage report |
+| 4 | **Docs & deploy** | README with screenshots and API table, deployed container + managed MySQL, live docs link |
+| 4 | **Review** | Recruiter-style review and improvement list |
