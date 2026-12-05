@@ -8,6 +8,7 @@ using ClinicBook.Domain.Bookings;
 using ClinicBook.Domain.Scheduling;
 using ClinicBook.Domain.Users;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
 
 namespace ClinicBook.Api.Features.Bookings;
@@ -20,6 +21,13 @@ public sealed record CreateBookingRequest(
     [property: StringLength(Booking.NotesMaxLength)] string? Notes);
 
 public sealed record CancelBookingRequest([property: StringLength(Booking.CancellationReasonMaxLength)] string? Reason);
+
+/// <param name="StartUtc">The new start, exactly as returned by GET /api/availability (UTC, ending in "Z").</param>
+public sealed record RescheduleBookingRequest(DateTime StartUtc);
+
+public sealed record BookingHistoryEntry(
+    BookingAction Action, Guid ActorUserId, string? ActorName, DateTime AtUtc,
+    DateTime StartUtc, DateTime? PreviousStartUtc, string? Reason);
 
 public sealed record BookingResponse(
     Guid Id, BookingStatus Status,
@@ -39,7 +47,15 @@ public static class BookingEndpoints
             .WithSummary("Book a free slot (patients). 409 if the slot was taken meanwhile.");
         group.MapGet("/", List).WithSummary("Bookings visible to the caller: own (patient), own schedule (practitioner) or all (admin)");
         group.MapGet("/{id:guid}", Get).WithSummary("One booking, if visible to the caller");
-        group.MapPost("/{id:guid}/cancel", Cancel).WithSummary("Cancel a booking and free its time");
+        group.MapPost("/{id:guid}/cancel", Cancel)
+            .WithSummary("Cancel a booking and free its time (patients: up to the cancellation window before the start)");
+        group.MapPost("/{id:guid}/reschedule", Reschedule)
+            .WithSummary("Move a booking to another free start time (patients: up to the cancellation window before the start)");
+        group.MapPost("/{id:guid}/complete", Complete).RequireAuthorization(AuthServiceCollectionExtensions.StaffPolicy)
+            .WithSummary("Mark an appointment as attended (practitioner or admin, once it has started)");
+        group.MapPost("/{id:guid}/no-show", NoShow).RequireAuthorization(AuthServiceCollectionExtensions.StaffPolicy)
+            .WithSummary("Mark that the patient did not come (practitioner or admin, once it has started)");
+        group.MapGet("/{id:guid}/history", History).WithSummary("Audit trail: every change, who made it and when");
 
         return app;
     }
@@ -104,11 +120,6 @@ public static class BookingEndpoints
 
         var created = await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == booking.Id)).SingleAsync(ct);
         return TypedResults.Created($"/api/bookings/{booking.Id}", created);
-
-        static ProblemHttpResult SlotUnavailable() => TypedResults.Problem(
-            statusCode: StatusCodes.Status409Conflict,
-            title: "Slot not available",
-            detail: "This time is no longer available. Please choose another slot from /api/availability.");
     }
 
     private static async Task<PagedResponse<BookingResponse>> List(
@@ -173,20 +184,131 @@ public static class BookingEndpoints
         ClinicDbContext db,
         ClinicTimeZone zone,
         TimeProvider time,
+        IOptions<BookingOptions> options,
         CancellationToken ct)
     {
-        var visible = await (await VisibleTo(user, db, ct)).AnyAsync(b => b.Id == id, ct);
-        var booking = visible ? await db.Bookings.Include(b => b.Slots).SingleAsync(b => b.Id == id, ct) : null;
+        var booking = await FindForChangeAsync(id, user, db, ct);
         if (booking is null)
         {
             return TypedResults.NotFound();
         }
 
-        booking.Cancel(time.GetUtcNow().UtcDateTime, request.Reason); // throws → 400 if not confirmed
+        // Throws → 400 if not confirmed, or if a patient is inside the cancellation window.
+        booking.Cancel(time.GetUtcNow().UtcDateTime, ActorOf(user), options.Value.CancellationWindow, request.Reason);
 
+        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>)
+            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+    }
+
+    private static async Task<Results<Ok<BookingResponse>, NotFound, ValidationProblem, ProblemHttpResult>> Reschedule(
+        Guid id,
+        RescheduleBookingRequest request,
+        ClaimsPrincipal user,
+        ClinicDbContext db,
+        AvailabilityService availability,
+        ClinicTimeZone zone,
+        TimeProvider time,
+        IOptions<BookingOptions> options,
+        CancellationToken ct)
+    {
+        if (request.StartUtc.Kind != DateTimeKind.Utc)
+        {
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["startUtc"] = ["Send the start time in UTC, ending in 'Z', exactly as returned by /api/availability."],
+            });
+        }
+
+        var booking = await FindForChangeAsync(id, user, db, ct);
+        if (booking is null)
+        {
+            return TypedResults.NotFound();
+        }
+
+        // The booking keeps its own length, even if the service's duration was edited since.
+        var duration = booking.EndUtc - booking.StartUtc;
+
+        // 1) Business rules (status, cancellation window, 15-minute grid) → 400 if broken.
+        booking.Reschedule(new TimeRange(request.StartUtc, request.StartUtc + duration),
+            time.GetUtcNow().UtcDateTime, ActorOf(user), options.Value.CancellationWindow);
+
+        // 2) Friendly pre-check against the same rules as the availability search,
+        //    ignoring this booking's current time (it is being given up).
+        var localDate = DateOnly.FromDateTime(zone.ToLocal(request.StartUtc));
+        var day = (await availability.GetFreeSlotsAsync(
+            booking.ServiceId, duration, localDate, booking.PractitionerId, excludeBookingId: booking.Id, ct)).SingleOrDefault();
+        if (day is null || !day.FreeSlots.Any(s => s.Start == request.StartUtc))
+        {
+            return SlotUnavailable();
+        }
+
+        // 3) The guarantee: newly claimed slot rows hit the same primary key as new bookings (ADR-002).
+        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ValidationProblem, ProblemHttpResult>)
+            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+    }
+
+    private static Task<Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>> Complete(
+        Guid id, ClaimsPrincipal user, ClinicDbContext db, ClinicTimeZone zone, TimeProvider time, CancellationToken ct) =>
+        Close(id, user, db, zone, b => b.Complete(time.GetUtcNow().UtcDateTime, ActorOf(user)), ct);
+
+    private static Task<Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>> NoShow(
+        Guid id, ClaimsPrincipal user, ClinicDbContext db, ClinicTimeZone zone, TimeProvider time, CancellationToken ct) =>
+        Close(id, user, db, zone, b => b.MarkNoShow(time.GetUtcNow().UtcDateTime, ActorOf(user)), ct);
+
+    private static async Task<Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>> Close(
+        Guid id, ClaimsPrincipal user, ClinicDbContext db, ClinicTimeZone zone, Action<Booking> change, CancellationToken ct)
+    {
+        // Staff policy on the route; VisibleTo limits practitioners to their own schedule.
+        var booking = await FindForChangeAsync(id, user, db, ct);
+        if (booking is null)
+        {
+            return TypedResults.NotFound();
+        }
+
+        change(booking); // throws → 400 if not confirmed or not started yet
+
+        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>)
+            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+    }
+
+    private static async Task<Results<Ok<List<BookingHistoryEntry>>, NotFound>> History(
+        Guid id, ClaimsPrincipal user, ClinicDbContext db, CancellationToken ct)
+    {
+        if (!await (await VisibleTo(user, db, ct)).AnyAsync(b => b.Id == id, ct))
+        {
+            return TypedResults.NotFound();
+        }
+
+        var entries = await (
+            from a in db.AuditEntries.AsNoTracking()
+            where a.BookingId == id
+            orderby a.Id
+            join u in db.Users on a.ActorUserId equals u.Id into actors
+            from actor in actors.DefaultIfEmpty()
+            select new BookingHistoryEntry(a.Action, a.ActorUserId, actor == null ? null : actor.FullName,
+                a.AtUtc, a.StartUtc, a.PreviousStartUtc, a.Reason))
+            .ToListAsync(ct);
+
+        return TypedResults.Ok(entries);
+    }
+
+    /// <summary>Loads a booking (tracked, with its slots) if the caller may see it; otherwise null → 404.</summary>
+    private static async Task<Booking?> FindForChangeAsync(Guid id, ClaimsPrincipal user, ClinicDbContext db, CancellationToken ct)
+    {
+        var visible = await (await VisibleTo(user, db, ct)).AnyAsync(b => b.Id == id, ct);
+        return visible ? await db.Bookings.Include(b => b.Slots).SingleAsync(b => b.Id == id, ct) : null;
+    }
+
+    private static BookingActor ActorOf(ClaimsPrincipal user) =>
+        new(user.GetUserId(), IsStaff: user.IsAdmin() || user.IsInRole(nameof(UserRole.Practitioner)));
+
+    /// <summary>Saves a change to an existing booking; returns a 409 problem if it lost a race, otherwise null.</summary>
+    private static async Task<ProblemHttpResult?> SaveAsync(ClinicDbContext db, CancellationToken ct)
+    {
         try
         {
             await db.SaveChangesAsync(ct);
+            return null;
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -195,9 +317,16 @@ public static class BookingEndpoints
                 title: "Booking changed",
                 detail: "The booking was changed by someone else at the same time. Reload it and try again.");
         }
-
-        return TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return SlotUnavailable();
+        }
     }
+
+    private static ProblemHttpResult SlotUnavailable() => TypedResults.Problem(
+        statusCode: StatusCodes.Status409Conflict,
+        title: "Slot not available",
+        detail: "This time is no longer available. Please choose another slot from /api/availability.");
 
     /// <summary>Patients see their own bookings, practitioners their own schedule, admins everything.</summary>
     private static async Task<IQueryable<Booking>> VisibleTo(ClaimsPrincipal user, ClinicDbContext db, CancellationToken ct)

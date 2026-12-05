@@ -8,6 +8,7 @@ using ClinicBook.Api.Features.Services;
 using ClinicBook.Api.Features.Users;
 using ClinicBook.Api.Infrastructure;
 using ClinicBook.Api.Infrastructure.Auth;
+using ClinicBook.Api.Infrastructure.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 using Serilog;
@@ -44,6 +45,7 @@ builder.Services.AddOptions<BookingOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 builder.Services.AddScoped<AvailabilityService>();
+builder.Services.AddClinicNotifications();
 
 var app = builder.Build();
 

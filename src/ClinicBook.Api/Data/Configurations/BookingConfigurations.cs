@@ -15,8 +15,11 @@ internal sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
         builder.HasKey(b => b.Id);
         builder.Property(b => b.Id).ValueGeneratedNever();
 
-        // Status doubles as a concurrency token: two simultaneous cancels cannot both succeed.
-        builder.Property(b => b.Status).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
+        builder.Property(b => b.Status).HasConversion<string>().HasMaxLength(20);
+
+        // Every change increments Version, and EF adds "WHERE Version = <loaded value>" to the UPDATE,
+        // so two simultaneous changes to the same booking (cancel + reschedule, …) cannot both succeed.
+        builder.Property(b => b.Version).IsConcurrencyToken();
         builder.Property(b => b.Notes).HasMaxLength(Booking.NotesMaxLength);
         builder.Property(b => b.CancellationReason).HasMaxLength(Booking.CancellationReasonMaxLength);
 
@@ -33,6 +36,7 @@ internal sealed class BookingConfiguration : IEntityTypeConfiguration<Booking>
 
         builder.Ignore(b => b.Time);
         builder.Ignore(b => b.IsActive);
+        builder.Ignore(b => b.Events);
     }
 }
 

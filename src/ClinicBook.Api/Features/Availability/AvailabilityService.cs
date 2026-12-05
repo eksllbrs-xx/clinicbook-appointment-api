@@ -21,6 +21,12 @@ public sealed class BookingOptions
     /// <summary>Bookings can be made at most this many days ahead.</summary>
     [Range(1, 365)]
     public int HorizonDays { get; set; } = 60;
+
+    /// <summary>Patients can cancel or reschedule online until this many hours before the start. Staff are exempt.</summary>
+    [Range(0, 30 * 24)]
+    public int CancellationWindowHours { get; set; } = 24;
+
+    public TimeSpan CancellationWindow => TimeSpan.FromHours(CancellationWindowHours);
 }
 
 public sealed record PractitionerDay(Practitioner Practitioner, IReadOnlyList<TimeRange> FreeSlots);
@@ -32,8 +38,15 @@ public sealed record PractitionerDay(Practitioner Practitioner, IReadOnlyList<Ti
 public sealed class AvailabilityService(
     ClinicDbContext db, ClinicTimeZone zone, TimeProvider time, IOptions<BookingOptions> options)
 {
+    public Task<IReadOnlyList<PractitionerDay>> GetFreeSlotsAsync(
+        ClinicService service, DateOnly date, Guid? practitionerId, CancellationToken ct) =>
+        GetFreeSlotsAsync(service.Id, service.Duration, date, practitionerId, excludeBookingId: null, ct);
+
+    /// <param name="excludeBookingId">
+    /// When rescheduling, the booking being moved: its own current time must not count as taken.
+    /// </param>
     public async Task<IReadOnlyList<PractitionerDay>> GetFreeSlotsAsync(
-        ClinicService service, DateOnly date, Guid? practitionerId, CancellationToken ct)
+        Guid serviceId, TimeSpan duration, DateOnly date, Guid? practitionerId, Guid? excludeBookingId, CancellationToken ct)
     {
         var dayStartUtc = zone.ToUtc(date, TimeOnly.MinValue, "date");
         var dayEndUtc = zone.ToUtc(date.AddDays(1), TimeOnly.MinValue, "date");
@@ -41,7 +54,7 @@ public sealed class AvailabilityService(
         var practitioners = await db.Practitioners.AsNoTracking()
             .Include(p => p.User)
             .Include(p => p.WorkingHours)
-            .Where(p => p.IsActive && p.Services.Any(s => s.Id == service.Id))
+            .Where(p => p.IsActive && p.Services.Any(s => s.Id == serviceId))
             .Where(p => practitionerId == null || p.Id == practitionerId)
             .OrderBy(p => p.User.FullName)
             .ToListAsync(ct);
@@ -54,7 +67,7 @@ public sealed class AvailabilityService(
 
         var bookings = await db.Bookings.AsNoTracking()
             .Where(b => ids.Contains(b.PractitionerId) && b.Status == BookingStatus.Confirmed
-                && b.StartUtc < dayEndUtc && b.EndUtc > dayStartUtc)
+                && b.Id != excludeBookingId && b.StartUtc < dayEndUtc && b.EndUtc > dayStartUtc)
             .Select(b => new { b.PractitionerId, b.StartUtc, b.EndUtc })
             .ToListAsync(ct);
 
@@ -67,7 +80,7 @@ public sealed class AvailabilityService(
             var blocked = timeOff.Where(t => t.PractitionerId == p.Id).Select(t => new TimeRange(t.StartUtc, t.EndUtc))
                 .Concat(bookings.Where(b => b.PractitionerId == p.Id).Select(b => new TimeRange(b.StartUtc, b.EndUtc)))
                 .ToList();
-            var query = new SlotQuery(date, service.Duration, p.WorkingHours, blocked, earliest, latest);
+            var query = new SlotQuery(date, duration, p.WorkingHours, blocked, earliest, latest);
             return new PractitionerDay(p, SlotCalculator.FreeSlots(query, zone));
         })];
     }
