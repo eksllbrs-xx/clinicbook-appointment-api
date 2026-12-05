@@ -51,7 +51,7 @@ ClinicBook is a REST API that lets patients find free slots and book them, lets 
 - FR-11 `GET /availability?serviceId&date[&practitionerId]` returns free start times for that day, in clinic local time and UTC.
 - FR-12 Patients book a slot for a service with a practitioner. The booking is rejected with **409 Conflict** if any part of it is already taken.
 - FR-13 Bookings must start at least *N* hours in the future (configurable lead time) and within *M* days (booking horizon).
-- FR-14 Patients can cancel or reschedule up to *X* hours before the start (cancellation window); admins can always cancel.
+- FR-14 Patients can cancel or reschedule up to *X* hours before the start (cancellation window, default 24 h); practitioners and admins can always cancel or reschedule.
 - FR-15 Practitioners/admins can mark bookings **Completed** or **NoShow** after their start time.
 - FR-16 Patients see only their own bookings; practitioners see their own schedule; admins see everything (with filters and paging).
 

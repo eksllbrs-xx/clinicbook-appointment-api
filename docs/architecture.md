@@ -56,7 +56,7 @@ erDiagram
     USERS ||--o{ BOOKINGS : "books (patient)"
     SERVICES ||--o{ BOOKINGS : for
     BOOKINGS ||--o{ BOOKING_SLOTS : occupies
-    BOOKINGS ||--o{ AUDIT_LOG : "changes recorded"
+    BOOKINGS ||--o{ BOOKING_AUDIT : "changes recorded"
 
     USERS { guid Id PK; string Email UK; string PasswordHash; string FullName; string Role; int FailedLogins; datetime LockoutEndUtc }
     REFRESH_TOKENS { guid Id PK; guid UserId FK; string TokenHash UK; guid FamilyId; datetime ExpiresUtc; datetime UsedUtc; datetime RevokedUtc }
@@ -65,16 +65,19 @@ erDiagram
     PRACTITIONER_SERVICES { guid PractitionerId PK,FK; guid ServiceId PK,FK }
     WORKING_HOURS { guid Id PK; guid PractitionerId FK; int DayOfWeek; time StartLocal; time EndLocal }
     TIME_OFF { guid Id PK; guid PractitionerId FK; datetime StartUtc; datetime EndUtc; string Reason }
-    BOOKINGS { guid Id PK; guid PractitionerId FK; guid PatientId FK; guid ServiceId FK; datetime StartUtc; datetime EndUtc; string Status; string Notes; bytes RowVersion }
+    BOOKINGS { guid Id PK; guid PractitionerId FK; guid PatientId FK; guid ServiceId FK; datetime StartUtc; datetime EndUtc; string Status; string Notes; int Version }
     BOOKING_SLOTS { guid PractitionerId PK; datetime SlotStartUtc PK; guid BookingId FK }
-    AUDIT_LOG { long Id PK; guid BookingId FK; guid ActorId; string Action; datetime AtUtc; json Details }
+    BOOKING_AUDIT { long Id PK; guid BookingId FK; guid ActorUserId; string Action; datetime AtUtc; datetime StartUtc; datetime PreviousStartUtc; string Reason }
+    OUTBOX_MESSAGES { long Id PK; string Type; json Payload; datetime CreatedUtc; datetime NextAttemptUtc; int Attempts; datetime SentUtc; datetime FailedUtc; string LastError }
 ```
 
 **Key constraints and indexes**
 - `BOOKING_SLOTS (PractitionerId, SlotStartUtc)` is the **primary key**. Every active booking inserts one row per 15-minute block it covers, so two overlapping bookings would need the same key, and MySQL rejects the second one even when both requests arrive at the same moment. See ADR-002.
 - `BOOKINGS (PractitionerId, StartUtc)` and `(PatientId, StartUtc)` indexes for schedule and "my bookings" queries.
 - `USERS.Email` unique; `REFRESH_TOKENS.TokenHash` unique.
-- Cancelling a booking deletes its slot rows (in the same transaction), which frees the time.
+- Cancelling a booking deletes its slot rows (in the same transaction), which frees the time. Rescheduling keeps the blocks shared by the old and new time, deletes the rest and inserts the new ones, so a move onto someone else's time hits the same primary key.
+- `BOOKINGS.Version` is an optimistic-concurrency token: every change increments it, and an update whose `Version` no longer matches is rejected with `409`.
+- `BOOKING_AUDIT` and `OUTBOX_MESSAGES` rows are written in the same transaction as the booking change they describe (ADR-006). `OUTBOX_MESSAGES (SentUtc, FailedUtc, NextAttemptUtc)` is indexed for the worker's "what is due?" query.
 
 ## 4. API sketch (v1)
 
@@ -93,12 +96,35 @@ erDiagram
 | POST | `/api/bookings` | patient | Book (409 on conflict) |
 | GET | `/api/bookings` | any (scoped) | List with filters + paging |
 | GET | `/api/bookings/{id}` | owner / practitioner / admin | Details |
-| POST | `/api/bookings/{id}/reschedule` | owner / admin | Move to a new time |
-| POST | `/api/bookings/{id}/cancel` | owner / admin | Cancel within policy |
-| POST | `/api/bookings/{id}/complete` · `/no-show` | practitioner / admin | Close out |
+| POST | `/api/bookings/{id}/reschedule` | owner / practitioner / admin | Move to a new time (patients: outside the cancellation window) |
+| POST | `/api/bookings/{id}/cancel` | owner / practitioner / admin | Cancel (patients: outside the cancellation window) |
+| POST | `/api/bookings/{id}/complete` · `/no-show` | practitioner / admin | Close out, once the appointment has started |
+| GET | `/api/bookings/{id}/history` | owner / practitioner / admin | Audit trail |
 | GET | `/health` · `/health/ready` | public | Liveness / readiness |
 
-## 5. Development plan
+## 5. Booking changes, audit and email
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant E as Endpoint
+    participant B as Booking (domain)
+    participant DB as MySQL
+    participant W as OutboxProcessor
+    participant S as INotificationSender
+    C->>E: POST /api/bookings/{id}/reschedule
+    E->>B: Reschedule(newTime, now, actor, window)
+    B-->>B: check rules, move slots, record event
+    E->>DB: SaveChanges: booking + slots + audit row + outbox row (one transaction)
+    E-->>C: 200 OK
+    loop every 5 s
+        W->>DB: due outbox messages
+        W->>S: send email
+        W->>DB: mark sent, or schedule a retry
+    end
+```
+
+## 6. Development plan
 
 | Week | Milestone | Done when |
 |---|---|---|

@@ -7,7 +7,7 @@
 
 A REST API for clinic appointment booking, built with **ASP.NET Core 10** and **MySQL**. Patients find free time slots and book them; staff manage services and schedules. The database itself **guarantees that a practitioner can never be double-booked**, even when two requests arrive at the same moment.
 
-> **Project status: 🚧 in development (week 1 of 4).** Authentication, the clinic catalog, **availability search** and **concurrency-safe booking** are done. Next: reschedule, complete/no-show, cancellation window, audit log and email notifications, then deployment. See the [roadmap](#roadmap).
+> **Project status: 🚧 in development.** All planned API features are done: authentication, the clinic catalog, availability search, concurrency-safe booking, rescheduling, a cancellation window, an audit trail and queued email notifications. Next: deployment and a live demo. See the [roadmap](#roadmap).
 
 ## Why this project
 
@@ -27,12 +27,14 @@ Small clinics often book by phone or spreadsheet, which leads to double bookings
 - **Availability search:** free start times every 15 minutes, computed from working hours, time off, existing bookings, a minimum lead time and a booking horizon, shown in both local time and UTC
 - **Booking that cannot double-book:** proven by tests that race 10 simultaneous requests. Exactly one wins, and an experiment shows the database key, not the pre-check, is what guarantees it ([ADR-002](docs/decisions.md#adr-002-prevent-double-booking-with-a-slot-occupancy-table-and-a-primary-key))
 - Bookings are visible only to the patient, their practitioner and admins; cancelling frees the time immediately
+- **Rescheduling** to any free time, including a time that overlaps the booking's current one. The move is protected by the same database key, tested by racing one reschedule against nine new bookings
+- **Cancellation window:** patients can cancel or reschedule online until 24 hours before the appointment; practitioners and admins can always do so
+- Practitioners mark appointments **Completed** or **No-show** once they have started
+- **Audit trail** (`/api/bookings/{id}/history`): every change, who made it and when
+- **Email notifications through a transactional outbox:** the email is queued in the same database transaction as the change, then a background worker sends it with retries and exponential backoff ([ADR-006](docs/decisions.md#adr-006-audit-log-and-emails-through-a-transactional-outbox)). In this version emails are written to the log, not really sent
+- Optimistic concurrency: two simultaneous changes to the same booking cannot both succeed
 
-**Planned**
-- Rescheduling, cancellation window, completed / no-show status
-- Background email-confirmation queue and audit log
-
-Design notes: [auth design (ADR-005)](docs/decisions.md#adr-005-hand-written-jwt--rotating-refresh-tokens-instead-of-aspnet-core-identity-endpoints) · [requirements](docs/requirements.md) · [architecture & ERD](docs/architecture.md) · [design decisions](docs/decisions.md)
+Design notes: [outbox (ADR-006)](docs/decisions.md#adr-006-audit-log-and-emails-through-a-transactional-outbox) · [auth design (ADR-005)](docs/decisions.md#adr-005-hand-written-jwt--rotating-refresh-tokens-instead-of-aspnet-core-identity-endpoints) · [requirements](docs/requirements.md) · [architecture & ERD](docs/architecture.md) · [design decisions](docs/decisions.md)
 
 ## Tech stack
 
@@ -56,7 +58,7 @@ tests/
 docs/                       # requirements, architecture, decision records
 ```
 
-## API (so far)
+## API
 
 | Method | Path | Access | Description |
 |---|---|---|---|
@@ -77,7 +79,10 @@ docs/                       # requirements, architecture, decision records
 | POST | `/api/bookings` | patient | Book a slot from availability → `201`, or `409` if it was taken meanwhile |
 | GET | `/api/bookings?from&to&status&practitionerId&page` | signed in | Own bookings (patient), own schedule (practitioner), all (admin) |
 | GET | `/api/bookings/{id}` | owner, practitioner, admin | One booking (`404` for anyone else) |
-| POST | `/api/bookings/{id}/cancel` | owner, practitioner, admin | Cancel and free the time |
+| POST | `/api/bookings/{id}/cancel` | owner, practitioner, admin | Cancel and free the time (patients: until 24 h before) |
+| POST | `/api/bookings/{id}/reschedule` | owner, practitioner, admin | Move to another free start time (patients: until 24 h before) |
+| POST | `/api/bookings/{id}/complete` · `/no-show` | practitioner, admin | Close out an appointment once it has started |
+| GET | `/api/bookings/{id}/history` | owner, practitioner, admin | Audit trail of the booking |
 | GET | `/health`, `/health/ready` | public | Liveness / readiness (checks MySQL) |
 
 All errors use [RFC 9457 ProblemDetails](https://www.rfc-editor.org/rfc/rfc9457). Full interactive docs are at `/scalar` when running in Development. Use the **Authorize** button with the `accessToken` from login.
@@ -129,6 +134,10 @@ dotnet run                  # Development applies database migrations on startup
 | `ConnectionStrings:ClinicDb` | `ConnectionStrings__ClinicDb` | MySQL connection string (required) |
 | `Clinic:TimeZoneId` | `Clinic__TimeZoneId` | IANA time zone for working hours and time off (default `Asia/Manila`) |
 | `Booking:LeadTimeMinutes` / `Booking:HorizonDays` | `Booking__…` | Earliest and latest bookable start (60 min / 60 days ahead) |
+| `Booking:CancellationWindowHours` | `Booking__CancellationWindowHours` | Patients can cancel or reschedule until this many hours before the start (24) |
+| `Notifications:Enabled` | `Notifications__Enabled` | Run the email outbox worker (on) |
+| `Notifications:PollIntervalSeconds` / `BatchSize` | `Notifications__…` | How often the worker looks for emails, and how many it takes at once (5 s / 20) |
+| `Notifications:MaxAttempts` / `RetryBaseDelaySeconds` | `Notifications__…` | Retry policy: attempts before giving up, first retry delay, doubling each time (5 / 30 s) |
 | `Jwt:SigningKey` | `Jwt__SigningKey` | HMAC key, ≥ 32 bytes (required) |
 | `Jwt:AccessTokenMinutes` / `Jwt:RefreshTokenDays` | `Jwt__…` | Token lifetimes (15 min / 14 days) |
 | `Auth:MaxFailedLogins` / `Auth:LockoutMinutes` | `Auth__…` | Lockout policy (5 / 15 min) |
@@ -147,9 +156,9 @@ Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secre
 dotnet test
 ```
 
-The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **102 tests** (51 unit + 51 integration). Highlights:
-- **unit tests:** the slot calculator (split shifts, lead time, horizon, back-to-back bookings, daylight-saving gaps), how bookings map to 15-minute slot keys, lockout rules, working-hours validation and time-zone conversion
-- **integration tests:** **two booking races with 10 simultaneous requests each**, a 5-way concurrent token refresh, refresh-token reuse detection, lockout using a fake clock, role and ownership rules, and local-time to UTC storage
+The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **124 tests** (60 unit + 64 integration). Highlights:
+- **unit tests:** the slot calculator (split shifts, lead time, horizon, back-to-back bookings, daylight-saving gaps), how bookings map to 15-minute slot keys, rescheduling, the cancellation window and status rules, lockout rules, working-hours validation and time-zone conversion
+- **integration tests:** **booking races with 10 simultaneous requests** (same slot, overlapping slots, and a reschedule racing new bookings), 10 simultaneous cancels of one booking, email retries with backoff using a fake clock, a 5-way concurrent token refresh, refresh-token reuse detection, lockout using a fake clock, role and ownership rules, and local-time to UTC storage
 
 Each test app gets its own fresh MySQL database, so tests never share data.
 
@@ -161,7 +170,7 @@ Each test app gets its own fresh MySQL database, so tests never share data.
 - [x] Authentication & authorisation
 - [x] Services, practitioners and schedules
 - [x] Availability search and concurrency-safe booking
-- [ ] Booking policies, audit log, email queue
+- [x] Rescheduling, cancellation window, complete / no-show, audit log, email outbox
 - [ ] Deployment and live demo
 
 ## License

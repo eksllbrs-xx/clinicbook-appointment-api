@@ -31,6 +31,8 @@ Short records of the important choices and the reasons for them.
 | Pre-check disabled, database key only | **1**, so the key alone is sufficient |
 | Slot rows disabled, pre-check only | **9**, so check-then-insert is a real race condition |
 
+Rescheduling uses the same guarantee: the slot rows a move newly claims are inserted under the same primary key. A test races one reschedule against nine new bookings for the same time, and exactly one request wins.
+
 ## ADR-003: Oracle's MySql.EntityFrameworkCore provider
 
 **Context.** Pomelo is the most popular community MySQL provider, but its latest release targets EF Core 9, not EF Core 10.
@@ -63,3 +65,24 @@ Separately from the provider, every entity id is created by the domain (`Guid.Cr
 - **Admins** are never created by public sign-up. The first admin is seeded from configuration (`SeedAdmin:*`), supplied as environment variables or secrets.
 
 **Consequences.** Access tokens can't be revoked before they expire (15 minutes at most), which is the usual JWT trade-off. Refresh-token revocation covers logout and theft.
+
+## ADR-006: Audit log and emails through a transactional outbox
+
+**Context.** Patients get an email when a booking is created, moved or cancelled, and every change must be traceable (who, what, when). Sending the email inside the request is fragile. If the mail provider is slow or down, the request fails or hangs. If the email is sent and the database save then fails, the patient is told about a booking that doesn't exist.
+
+**Decision.**
+- The `Booking` entity records an event for every change (`Created`, `Rescheduled`, `Cancelled`, `Completed`, `NoShow`), with the actor and the time.
+- `ClinicDbContext.SaveChanges` turns those events into a `booking_audit` row and, for changes the patient must hear about, an `outbox_messages` row. Both are part of **the same transaction** as the booking change, so they commit or roll back together.
+- `OutboxProcessor`, a background service, polls every 5 seconds for due messages, composes the email and hands it to `INotificationSender`. A failure schedules a retry with exponential backoff (30 s, 60 s, 120 s, …, at most 1 hour). After 5 failed attempts the message is marked failed and left for a person to inspect.
+- v1 ships a `LoggingNotificationSender` that writes the email to the log with the address masked. A real provider only needs another `INotificationSender`.
+- Each booking has a `Version` concurrency token, so two simultaneous changes to the same booking can't both succeed or both write audit rows.
+
+**Consequences.**
+- Delivery is **at least once**: if the process stops after sending but before recording success, that email is sent again.
+- The worker is designed for **one API instance**. Two instances could pick up the same message. Scaling out would need a claim step, such as `SELECT … FOR UPDATE SKIP LOCKED` (MySQL 8) or a conditional "locked until" update.
+- Email text is composed when it is sent. Times come from the event, so a reschedule email always shows the old and new times correctly. Names come from the database at send time.
+
+**Verified.**
+- Integration tests cover: one email per change and none sent twice; a failing sender retried after 30 s and 60 s and given up after the configured attempts; recovery after a single failure; and no audit row or email for requests rejected with 409.
+- With the `Version` token removed, the 10-simultaneous-cancels test fails: 5 of the 9 losing requests end in a 500 error instead of a clean 409.
+- Removing the "ignore the booking being moved" rule from the availability pre-check makes the 15-minute reschedule test fail.
