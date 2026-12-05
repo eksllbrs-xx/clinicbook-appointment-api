@@ -26,12 +26,13 @@ ClinicBook.slnx
 src/
   ClinicBook.Domain/            # pure C#, no framework dependencies
     Entities/                   # User, Practitioner, Service, Booking, ...
-    Scheduling/                 # SlotCalculator, TimeRange, clinic-time helpers
+    Catalog/  Practitioners/    # services, practitioners, working hours, time off
+    Scheduling/                 # TimeRange, SlotGrid, ClinicTimeZone (SlotCalculator next)
     Errors/                     # DomainException + error codes
   ClinicBook.Api/
     Program.cs                  # composition root
     Features/                   # one folder per feature (vertical slices)
-      Auth/  Services/  Practitioners/  Schedules/  Availability/  Bookings/
+      Auth/  Users/  Services/  Practitioners/  Availability/  Bookings/
     Data/                       # ClinicDbContext, EF configurations, migrations, seeding
     Infrastructure/             # JWT, password hashing, email queue, error handling
 tests/
@@ -49,7 +50,7 @@ erDiagram
     PRACTITIONERS ||--o{ PRACTITIONER_SERVICES : offers
     SERVICES ||--o{ PRACTITIONER_SERVICES : "offered by"
     PRACTITIONERS ||--o{ WORKING_HOURS : works
-    PRACTITIONERS ||--o{ SCHEDULE_EXCEPTIONS : "is away"
+    PRACTITIONERS ||--o{ TIME_OFF : "is away"
     PRACTITIONERS ||--o{ BOOKINGS : attends
     USERS ||--o{ BOOKINGS : "books (patient)"
     SERVICES ||--o{ BOOKINGS : for
@@ -58,11 +59,11 @@ erDiagram
 
     USERS { guid Id PK; string Email UK; string PasswordHash; string FullName; string Role; int FailedLogins; datetime LockoutEndUtc }
     REFRESH_TOKENS { guid Id PK; guid UserId FK; string TokenHash UK; guid FamilyId; datetime ExpiresUtc; datetime UsedUtc; datetime RevokedUtc }
-    PRACTITIONERS { guid Id PK; guid UserId FK,UK; string Title; bool IsActive }
-    SERVICES { guid Id PK; string Name UK; int DurationMinutes; decimal Price; bool IsActive }
+    PRACTITIONERS { guid Id PK; guid UserId FK,UK; string Title; string Bio; bool IsActive }
+    SERVICES { guid Id PK; string Name UK; string Description; int DurationMinutes; decimal Price; bool IsActive }
     PRACTITIONER_SERVICES { guid PractitionerId PK,FK; guid ServiceId PK,FK }
     WORKING_HOURS { guid Id PK; guid PractitionerId FK; int DayOfWeek; time StartLocal; time EndLocal }
-    SCHEDULE_EXCEPTIONS { guid Id PK; guid PractitionerId FK; datetime StartUtc; datetime EndUtc; string Reason }
+    TIME_OFF { guid Id PK; guid PractitionerId FK; datetime StartUtc; datetime EndUtc; string Reason }
     BOOKINGS { guid Id PK; guid PractitionerId FK; guid PatientId FK; guid ServiceId FK; datetime StartUtc; datetime EndUtc; string Status; string Notes; bytes RowVersion }
     BOOKING_SLOTS { guid PractitionerId PK; datetime SlotStartUtc PK; guid BookingId FK }
     AUDIT_LOG { long Id PK; guid BookingId FK; guid ActorId; string Action; datetime AtUtc; json Details }
@@ -84,9 +85,9 @@ erDiagram
 | POST | `/api/auth/logout` | any | Revoke refresh token |
 | GET | `/api/auth/me` | any | Current user |
 | GET/POST/PUT | `/api/services` | GET public, write admin | Service catalogue |
-| GET/POST | `/api/practitioners` | GET public, POST admin | Practitioners + their services |
-| PUT | `/api/practitioners/{id}/working-hours` | admin / self | Replace weekly hours |
-| POST/DELETE | `/api/practitioners/{id}/exceptions` | admin / self | Leave and days off |
+| GET/POST/PUT | `/api/practitioners` | GET public, write admin | Practitioners + their services |
+| GET/PUT | `/api/practitioners/{id}/working-hours` | GET public, PUT admin / self | Weekly hours |
+| GET/POST/DELETE | `/api/practitioners/{id}/time-off` | admin / self | Leave and days off |
 | GET | `/api/availability?serviceId&date&practitionerId?` | public | Free start times |
 | POST | `/api/bookings` | patient | Book (409 on conflict) |
 | GET | `/api/bookings` | any (scoped) | List with filters + paging |

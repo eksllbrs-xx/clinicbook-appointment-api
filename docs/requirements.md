@@ -45,7 +45,7 @@ ClinicBook is a REST API that lets patients find free slots and book them, lets 
 
 ### Schedules
 - FR-9 Each practitioner has **weekly working hours** (one or more intervals per weekday, in clinic local time).
-- FR-10 Practitioners/admins add **exceptions**: full or partial days off (leave, holidays).
+- FR-10 Practitioners/admins add **time off**: full or partial days off (leave, holidays).
 
 ### Availability & booking
 - FR-11 `GET /availability?serviceId&date[&practitionerId]` returns free start times for that day, in clinic local time and UTC.

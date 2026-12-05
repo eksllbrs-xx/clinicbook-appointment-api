@@ -31,6 +31,12 @@ Short records of the important choices and the reasons for them.
 
 **Consequences.** Some community examples assume Pomelo-specific APIs (`UseMySql(..., ServerVersion.AutoDetect(...))`). This project uses `UseMySQL(connectionString)`. Revisit if Pomelo ships an EF Core 10 release.
 
+**Provider quirks found by the integration tests** (both are handled in `ClinicDbContext` / the EF configurations):
+- `TimeOnly` is written to a `TIME` column but read back as `TimeSpan`, which throws `InvalidCastException`. Fix: a value converter stores `TimeOnly` as `TimeSpan`.
+- `DATETIME` values come back with `DateTimeKind.Unspecified`. Fix: a converter marks them as UTC on read.
+
+Separately from the provider, every entity id is created by the domain (`Guid.CreateVersion7()`) and configured with `ValueGeneratedNever()`. Otherwise EF treats a new child row that already has an id, such as a working-hours interval, as an existing row and issues an `UPDATE` instead of an `INSERT`.
+
 ## ADR-004: Times in UTC, clinic time zone in configuration
 
 **Decision.** Store every instant as UTC (`DATETIME(6)`). Store weekly working hours as local wall-clock times plus the clinic's IANA time zone id (e.g. `Asia/Manila`), and convert per date when computing availability, so DST transitions in other zones are handled correctly.

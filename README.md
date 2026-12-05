@@ -7,7 +7,7 @@
 
 A REST API for clinic appointment booking, built with **ASP.NET Core 10** and **MySQL**. Patients find free time slots and book them; staff manage services and schedules. The database itself **guarantees that a practitioner can never be double-booked**, even when two requests arrive at the same moment.
 
-> **Project status: 🚧 in development (week 1 of 4).** The skeleton, CI, Docker setup, health checks and **authentication** are done. Services and schedules are next. See the [roadmap](#roadmap).
+> **Project status: 🚧 in development (week 1 of 4).** The skeleton, CI, Docker setup, health checks, **authentication** and the **clinic catalog** (services, practitioners, working hours, time off) are done. Availability search and booking are next. See the [roadmap](#roadmap).
 
 ## Why this project
 
@@ -20,9 +20,12 @@ Small clinics often book by phone or spreadsheet, which leads to double bookings
 - Refresh is **race-safe**: concurrent refreshes with the same token succeed exactly once (one conditional `UPDATE`)
 - Account lockout after 5 failed logins, per-IP rate limiting on `/api/auth/*`, and a single generic error message, so login can't be used to discover which emails are registered
 - Roles: **Admin**, **Practitioner**, **Patient**; public sign-up only creates patients, and the first admin is seeded from configuration
+- Services with durations on a 15-minute grid; practitioners (created by admins together with their sign-in account) and the services they offer
+- Weekly working hours with split shifts, entered in the clinic's local time; overlapping or off-grid intervals are rejected with a clear validation error
+- Time off (leave, holidays) entered in local time and stored as UTC, including correct handling of daylight-saving gaps and overlaps
+- Practitioners manage their **own** schedule; admins manage everyone's
 
 **Planned**
-- Services, practitioners, weekly working hours and leave/exceptions
 - Availability search that computes free slots, time-zone aware (UTC storage)
 - Booking, rescheduling and cancellation with clinic policies
 - Background email-confirmation queue and audit log
@@ -61,6 +64,13 @@ docs/                       # requirements, architecture, decision records
 | POST | `/api/auth/logout` | signed in | Revoke a refresh token (and its family) |
 | GET | `/api/auth/me` | signed in | The current user |
 | GET | `/api/users?page&pageSize` | admin | Paged list of users |
+| GET | `/api/services` · `/api/services/{id}` | public | Active services (`?includeInactive=true` for admins) |
+| POST · PUT | `/api/services` · `/api/services/{id}` | admin | Create / update / deactivate a service |
+| GET | `/api/practitioners?serviceId` · `/api/practitioners/{id}` | public | Practitioners and the services they offer |
+| POST · PUT | `/api/practitioners` · `/api/practitioners/{id}` | admin | Create a practitioner + account / update profile |
+| PUT | `/api/practitioners/{id}/services` | admin | Replace offered services |
+| GET · PUT | `/api/practitioners/{id}/working-hours` | GET public · PUT admin or self | Weekly hours in clinic local time |
+| GET · POST · DELETE | `/api/practitioners/{id}/time-off` | admin or self | Leave and days off |
 | GET | `/health`, `/health/ready` | public | Liveness / readiness (checks MySQL) |
 
 All errors use [RFC 9457 ProblemDetails](https://www.rfc-editor.org/rfc/rfc9457). Full interactive docs are at `/scalar` when running in Development. Use the **Authorize** button with the `accessToken` from login.
@@ -110,6 +120,7 @@ dotnet run                  # Development applies database migrations on startup
 | Setting | Environment variable | Description |
 |---|---|---|
 | `ConnectionStrings:ClinicDb` | `ConnectionStrings__ClinicDb` | MySQL connection string (required) |
+| `Clinic:TimeZoneId` | `Clinic__TimeZoneId` | IANA time zone for working hours and time off (default `Asia/Manila`) |
 | `Jwt:SigningKey` | `Jwt__SigningKey` | HMAC key, ≥ 32 bytes (required) |
 | `Jwt:AccessTokenMinutes` / `Jwt:RefreshTokenDays` | `Jwt__…` | Token lifetimes (15 min / 14 days) |
 | `Auth:MaxFailedLogins` / `Auth:LockoutMinutes` | `Auth__…` | Lockout policy (5 / 15 min) |
@@ -128,9 +139,9 @@ Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secre
 dotnet test
 ```
 
-The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **37 tests** (18 unit + 19 integration). Highlights:
-- the lockout rules, the time-range overlap logic and token expiry are covered by unit tests
-- the integration tests check validation errors, the generic login error, lockout and unlock (using a fake clock), refresh rotation, reuse detection, **a 5-way concurrent refresh race**, forged-token rejection, role-based access and rate limiting
+The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **77 tests** (38 unit + 39 integration). Highlights:
+- **unit tests:** lockout rules, time-range overlap logic, working-hours validation (overlaps, split shifts, the 15-minute grid) and time-zone conversion, including daylight-saving gaps and repeated hours
+- **integration tests:** validation errors, the generic login error, lockout and unlock (using a fake clock), refresh rotation, reuse detection, **a 5-way concurrent refresh race**, forged-token rejection, role-based access, rate limiting, local-time to UTC storage of time off, and "practitioners can only edit their own schedule"
 
 Each test app gets its own fresh MySQL database, so tests never share data.
 
@@ -140,7 +151,7 @@ Each test app gets its own fresh MySQL database, so tests never share data.
 - [x] Solution skeleton, health checks, ProblemDetails, logging
 - [x] Docker Compose stack and CI pipeline
 - [x] Authentication & authorisation
-- [ ] Services, practitioners and schedules
+- [x] Services, practitioners and schedules
 - [ ] Availability search and concurrency-safe booking
 - [ ] Booking policies, audit log, email queue
 - [ ] Deployment and live demo
