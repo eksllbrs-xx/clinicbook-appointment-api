@@ -1,12 +1,14 @@
 using ClinicBook.Domain.Catalog;
 using ClinicBook.Domain.Errors;
 using ClinicBook.Domain.Practitioners;
+using ClinicBook.Domain.Users;
 
 namespace ClinicBook.UnitTests.Practitioners;
 
 public class PractitionerTests
 {
-    private static Practitioner NewPractitioner() => new(Guid.NewGuid(), "Dentist", null);
+    private static Practitioner NewPractitioner() =>
+        new(new User("dr.reyes@clinic.test", "Dr. Reyes", UserRole.Practitioner, DateTime.UtcNow), "Dentist", null);
 
     private static WorkingHoursInterval Interval(DayOfWeek day, string start, string end) =>
         new(day, TimeOnly.Parse(start, System.Globalization.CultureInfo.InvariantCulture),
@@ -79,6 +81,14 @@ public class PractitionerTests
             p.ReplaceWorkingHours([Interval(DayOfWeek.Monday, "12:00", "09:00")]));
 
         Assert.Single(p.WorkingHours);
+    }
+
+    [Fact]
+    public void Constructor_requires_a_user_with_the_practitioner_role()
+    {
+        var patient = new User("pat@example.com", "Pat", UserRole.Patient, DateTime.UtcNow);
+
+        Assert.Throws<ArgumentException>(() => new Practitioner(patient, "Dentist", null));
     }
 
     [Fact]

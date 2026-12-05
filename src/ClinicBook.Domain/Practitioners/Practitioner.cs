@@ -1,6 +1,7 @@
 using ClinicBook.Domain.Catalog;
 using ClinicBook.Domain.Errors;
 using ClinicBook.Domain.Scheduling;
+using ClinicBook.Domain.Users;
 
 namespace ClinicBook.Domain.Practitioners;
 
@@ -21,17 +22,26 @@ public sealed class Practitioner
     {
     }
 
-    public Practitioner(Guid userId, string title, string? bio)
+    public Practitioner(User user, string title, string? bio)
     {
+        ArgumentNullException.ThrowIfNull(user);
+        if (user.Role != UserRole.Practitioner)
+        {
+            throw new ArgumentException("A practitioner profile requires a user with the Practitioner role.", nameof(user));
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         Id = Guid.CreateVersion7();
-        UserId = userId;
+        User = user;
+        UserId = user.Id;
         UpdateProfile(title, bio, isActive: true);
     }
 
     public Guid Id { get; private set; }
 
     public Guid UserId { get; private set; }
+
+    public User User { get; private set; } = null!;
 
     public string Title { get; private set; } = string.Empty;
 
