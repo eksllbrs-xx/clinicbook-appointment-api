@@ -1,5 +1,8 @@
 using ClinicBook.Api.Data;
+using ClinicBook.Api.Features.Auth;
+using ClinicBook.Api.Features.Users;
 using ClinicBook.Api.Infrastructure;
+using ClinicBook.Api.Infrastructure.Auth;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 using Serilog;
@@ -17,17 +20,27 @@ var connectionString = builder.Configuration.GetConnectionString("ClinicDb")
         "Connection string 'ClinicDb' is missing. Set ConnectionStrings__ClinicDb (see README).");
 
 builder.Services.AddDbContext<ClinicDbContext>(options => options.UseMySQL(connectionString));
+builder.Services.AddHostedService<DatabaseInitializer>();
+
+// A single clock for the whole app, so tests can control time.
+builder.Services.AddSingleton(TimeProvider.System);
 
 // Every error response uses the RFC 9457 ProblemDetails format.
 builder.Services.AddProblemDetails();
-builder.Services.AddOpenApi();
+builder.Services.AddValidation();
+builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
 builder.Services.AddClinicHealthChecks();
+builder.Services.AddClinicAuth();
 
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseSerilogRequestLogging();
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
 
 if (app.Environment.IsDevelopment())
 {
@@ -36,6 +49,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapClinicHealthChecks();
+app.MapAuthEndpoints();
+app.MapUserEndpoints();
 
 app.Run();
 
