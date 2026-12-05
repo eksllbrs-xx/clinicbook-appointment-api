@@ -1,3 +1,5 @@
+using ClinicBook.Api.Data;
+using ClinicBook.Api.Infrastructure.Notifications;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +24,20 @@ public sealed class ClinicApiFactory(MySqlFixture mySql, IReadOnlyDictionary<str
     /// <summary>Starts at the real current time; tests move it forward to simulate expiry and lockouts.</summary>
     public FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
 
+    /// <summary>Emails "sent" by the outbox worker.</summary>
+    public RecordingNotificationSender Emails { get; } = new();
+
+    /// <summary>Runs one outbox batch, as the (disabled) background worker would on its next poll.</summary>
+    public Task<int> ProcessOutboxAsync() =>
+        Services.GetRequiredService<OutboxProcessor>().ProcessBatchAsync(TestContext.Current.CancellationToken);
+
+    /// <summary>Runs a query against this test's database.</summary>
+    public async Task<T> QueryDbAsync<T>(Func<ClinicDbContext, Task<T>> query)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        return await query(scope.ServiceProvider.GetRequiredService<ClinicDbContext>());
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
@@ -32,6 +48,9 @@ public sealed class ClinicApiFactory(MySqlFixture mySql, IReadOnlyDictionary<str
         builder.UseSetting("SeedAdmin:Password", AdminPassword);
         builder.UseSetting("Auth:RateLimitPermitLimit", "10000");
 
+        // Tests drive the outbox explicitly with ProcessOutboxAsync, so results are deterministic.
+        builder.UseSetting("Notifications:Enabled", "false");
+
         foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
         {
             builder.UseSetting(key, value);
@@ -41,6 +60,8 @@ public sealed class ClinicApiFactory(MySqlFixture mySql, IReadOnlyDictionary<str
         {
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
+            services.RemoveAll<INotificationSender>();
+            services.AddSingleton<INotificationSender>(Emails);
         });
     }
 }

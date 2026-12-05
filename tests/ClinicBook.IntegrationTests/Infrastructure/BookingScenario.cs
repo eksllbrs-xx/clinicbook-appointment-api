@@ -58,11 +58,14 @@ internal sealed class BookingScenario
     public DateTime Utc(int hour, int minute = 0, DateOnly? day = null) =>
         TimeZoneInfo.ConvertTimeToUtc((day ?? Day).ToDateTime(new TimeOnly(hour, minute)), Manila);
 
-    public async Task<HttpClient> NewPatientAsync()
+    public async Task<HttpClient> NewPatientAsync() => (await NewPatientWithEmailAsync()).Client;
+
+    public async Task<(HttpClient Client, string Email)> NewPatientWithEmailAsync()
     {
+        var email = $"patient-{Guid.NewGuid():N}@example.com";
         var client = Factory.CreateClient();
-        var tokens = await client.SignInAsync($"patient-{Guid.NewGuid():N}@example.com");
-        return client.WithBearer(tokens.AccessToken);
+        var tokens = await client.SignInAsync(email);
+        return (client.WithBearer(tokens.AccessToken), email);
     }
 
     public async Task<AvailabilityResponse> AvailabilityAsync(DateOnly? day = null) =>
@@ -71,6 +74,12 @@ internal sealed class BookingScenario
 
     public async Task<List<DateTime>> FreeStartsAsync(DateOnly? day = null) =>
         [.. (await AvailabilityAsync(day)).Practitioners.Single(p => p.PractitionerId == Practitioner.Id).Slots.Select(s => s.StartUtc)];
+
+    public static Task<HttpResponseMessage> RescheduleAsync(HttpClient client, Guid bookingId, DateTime startUtc) =>
+        client.PostAsJsonAsync($"/api/bookings/{bookingId}/reschedule", new RescheduleBookingRequest(startUtc), TestJson.Options, Ct);
+
+    public static Task<HttpResponseMessage> CancelAsync(HttpClient client, Guid bookingId, string? reason = null) =>
+        client.PostAsJsonAsync($"/api/bookings/{bookingId}/cancel", new CancelBookingRequest(reason), TestJson.Options, Ct);
 
     public Task<HttpResponseMessage> BookAsync(HttpClient patient, DateTime startUtc, string? notes = null) =>
         patient.PostAsJsonAsync("/api/bookings", new CreateBookingRequest(Service.Id, Practitioner.Id, startUtc, notes), TestJson.Options, Ct);
