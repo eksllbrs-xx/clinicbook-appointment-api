@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using ClinicBook.Api.Data;
 using ClinicBook.Api.Features.Auth;
+using ClinicBook.Api.Features.Availability;
+using ClinicBook.Api.Features.Bookings;
 using ClinicBook.Api.Features.Practitioners;
 using ClinicBook.Api.Features.Services;
 using ClinicBook.Api.Features.Users;
@@ -37,6 +39,11 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecu
 builder.Services.AddClinicHealthChecks();
 builder.Services.AddClinicAuth();
 builder.Services.AddClinicSettings();
+builder.Services.AddOptions<BookingOptions>()
+    .BindConfiguration(BookingOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+builder.Services.AddScoped<AvailabilityService>();
 
 var app = builder.Build();
 
@@ -60,6 +67,8 @@ app.MapUserEndpoints();
 app.MapServiceEndpoints();
 app.MapPractitionerEndpoints();
 app.MapScheduleEndpoints();
+app.MapAvailabilityEndpoints();
+app.MapBookingEndpoints();
 
 app.Run();
 

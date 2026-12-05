@@ -13,6 +13,7 @@ public static class AuthServiceCollectionExtensions
     public const string AuthRateLimitPolicy = "auth";
     public const string AdminOnlyPolicy = "AdminOnly";
     public const string StaffPolicy = "Staff";
+    public const string PatientOnlyPolicy = "PatientOnly";
 
     public static IServiceCollection AddClinicAuth(this IServiceCollection services)
     {
@@ -50,7 +51,8 @@ public static class AuthServiceCollectionExtensions
 
         services.AddAuthorizationBuilder()
             .AddPolicy(AdminOnlyPolicy, p => p.RequireRole(nameof(UserRole.Admin)))
-            .AddPolicy(StaffPolicy, p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Practitioner)));
+            .AddPolicy(StaffPolicy, p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Practitioner)))
+            .AddPolicy(PatientOnlyPolicy, p => p.RequireRole(nameof(UserRole.Patient)));
 
         services.AddRateLimiter(limiter =>
         {
