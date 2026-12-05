@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace ClinicBook.Api.Features.Auth;
 
@@ -161,7 +160,7 @@ public static class AuthEndpoints
         TimeProvider time,
         CancellationToken ct)
     {
-        var userId = GetUserId(principal);
+        var userId = principal.GetUserId();
         var hash = TokenService.HashRefreshToken(request.RefreshToken);
         var familyId = await db.RefreshTokens
             .Where(t => t.TokenHash == hash && t.UserId == userId)
@@ -182,7 +181,7 @@ public static class AuthEndpoints
         ClinicDbContext db,
         CancellationToken ct)
     {
-        var userId = GetUserId(principal);
+        var userId = principal.GetUserId();
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId, ct);
         return user is null ? TypedResults.NotFound() : TypedResults.Ok(UserResponse.From(user));
     }
@@ -199,8 +198,4 @@ public static class AuthEndpoints
         db.RefreshTokens
             .Where(t => t.FamilyId == familyId && t.RevokedUtc == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedUtc, now), ct);
-
-    internal static Guid GetUserId(ClaimsPrincipal principal) =>
-        Guid.Parse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub)
-            ?? throw new InvalidOperationException("Authenticated user has no 'sub' claim."));
 }
