@@ -21,7 +21,15 @@ Short records of the important choices and the reasons for them.
 
 **Decision.** Option 3. The database itself guarantees that no two active bookings share a block. A duplicate-key error becomes `409 Conflict`.
 
-**Consequences.** Service durations must be multiples of the granularity (15 min, configurable). Cancelling deletes the slot rows in the same transaction. A dedicated integration test fires many parallel booking requests for the same slot and asserts exactly one succeeds.
+**Consequences.** Service durations must be multiples of the granularity (15 min). Cancelling deletes the slot rows in the same transaction. The API still runs a friendly pre-check, using the same `SlotCalculator` as the availability search, so ordinary conflicts get a clear 409. The primary key is the guarantee when requests race.
+
+**Verified.** Two integration tests fire 10 simultaneous booking requests: one for the same slot, and one for overlapping slots with different start times (09:00 and 09:30 for a 45-minute service). Exactly one succeeds each time. Two experiments show which mechanism does the work:
+
+| Experiment | Successful bookings out of 10 racing requests |
+|---|---|
+| Normal code | **1** |
+| Pre-check disabled, database key only | **1**, so the key alone is sufficient |
+| Slot rows disabled, pre-check only | **9**, so check-then-insert is a real race condition |
 
 ## ADR-003: Oracle's MySql.EntityFrameworkCore provider
 

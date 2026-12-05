@@ -27,7 +27,8 @@ src/
   ClinicBook.Domain/            # pure C#, no framework dependencies
     Entities/                   # User, Practitioner, Service, Booking, ...
     Catalog/  Practitioners/    # services, practitioners, working hours, time off
-    Scheduling/                 # TimeRange, SlotGrid, ClinicTimeZone (SlotCalculator next)
+    Bookings/                   # Booking + BookingSlot (one row per 15-minute block)
+    Scheduling/                 # TimeRange, SlotGrid, ClinicTimeZone, SlotCalculator
     Errors/                     # DomainException + error codes
   ClinicBook.Api/
     Program.cs                  # composition root

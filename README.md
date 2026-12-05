@@ -7,7 +7,7 @@
 
 A REST API for clinic appointment booking, built with **ASP.NET Core 10** and **MySQL**. Patients find free time slots and book them; staff manage services and schedules. The database itself **guarantees that a practitioner can never be double-booked**, even when two requests arrive at the same moment.
 
-> **Project status: 🚧 in development (week 1 of 4).** The skeleton, CI, Docker setup, health checks, **authentication** and the **clinic catalog** (services, practitioners, working hours, time off) are done. Availability search and booking are next. See the [roadmap](#roadmap).
+> **Project status: 🚧 in development (week 1 of 4).** Authentication, the clinic catalog, **availability search** and **concurrency-safe booking** are done. Next: reschedule, complete/no-show, cancellation window, audit log and email notifications, then deployment. See the [roadmap](#roadmap).
 
 ## Why this project
 
@@ -24,10 +24,12 @@ Small clinics often book by phone or spreadsheet, which leads to double bookings
 - Weekly working hours with split shifts, entered in the clinic's local time; overlapping or off-grid intervals are rejected with a clear validation error
 - Time off (leave, holidays) entered in local time and stored as UTC, including correct handling of daylight-saving gaps and overlaps
 - Practitioners manage their **own** schedule; admins manage everyone's
+- **Availability search:** free start times every 15 minutes, computed from working hours, time off, existing bookings, a minimum lead time and a booking horizon, shown in both local time and UTC
+- **Booking that cannot double-book:** proven by tests that race 10 simultaneous requests. Exactly one wins, and an experiment shows the database key, not the pre-check, is what guarantees it ([ADR-002](docs/decisions.md#adr-002-prevent-double-booking-with-a-slot-occupancy-table-and-a-primary-key))
+- Bookings are visible only to the patient, their practitioner and admins; cancelling frees the time immediately
 
 **Planned**
-- Availability search that computes free slots, time-zone aware (UTC storage)
-- Booking, rescheduling and cancellation with clinic policies
+- Rescheduling, cancellation window, completed / no-show status
 - Background email-confirmation queue and audit log
 
 Design notes: [auth design (ADR-005)](docs/decisions.md#adr-005-hand-written-jwt--rotating-refresh-tokens-instead-of-aspnet-core-identity-endpoints) · [requirements](docs/requirements.md) · [architecture & ERD](docs/architecture.md) · [design decisions](docs/decisions.md)
@@ -71,6 +73,11 @@ docs/                       # requirements, architecture, decision records
 | PUT | `/api/practitioners/{id}/services` | admin | Replace offered services |
 | GET · PUT | `/api/practitioners/{id}/working-hours` | GET public · PUT admin or self | Weekly hours in clinic local time |
 | GET · POST · DELETE | `/api/practitioners/{id}/time-off` | admin or self | Leave and days off |
+| GET | `/api/availability?serviceId&date[&practitionerId]` | public | Free start times for a local date, per practitioner |
+| POST | `/api/bookings` | patient | Book a slot from availability → `201`, or `409` if it was taken meanwhile |
+| GET | `/api/bookings?from&to&status&practitionerId&page` | signed in | Own bookings (patient), own schedule (practitioner), all (admin) |
+| GET | `/api/bookings/{id}` | owner, practitioner, admin | One booking (`404` for anyone else) |
+| POST | `/api/bookings/{id}/cancel` | owner, practitioner, admin | Cancel and free the time |
 | GET | `/health`, `/health/ready` | public | Liveness / readiness (checks MySQL) |
 
 All errors use [RFC 9457 ProblemDetails](https://www.rfc-editor.org/rfc/rfc9457). Full interactive docs are at `/scalar` when running in Development. Use the **Authorize** button with the `accessToken` from login.
@@ -121,6 +128,7 @@ dotnet run                  # Development applies database migrations on startup
 |---|---|---|
 | `ConnectionStrings:ClinicDb` | `ConnectionStrings__ClinicDb` | MySQL connection string (required) |
 | `Clinic:TimeZoneId` | `Clinic__TimeZoneId` | IANA time zone for working hours and time off (default `Asia/Manila`) |
+| `Booking:LeadTimeMinutes` / `Booking:HorizonDays` | `Booking__…` | Earliest and latest bookable start (60 min / 60 days ahead) |
 | `Jwt:SigningKey` | `Jwt__SigningKey` | HMAC key, ≥ 32 bytes (required) |
 | `Jwt:AccessTokenMinutes` / `Jwt:RefreshTokenDays` | `Jwt__…` | Token lifetimes (15 min / 14 days) |
 | `Auth:MaxFailedLogins` / `Auth:LockoutMinutes` | `Auth__…` | Lockout policy (5 / 15 min) |
@@ -139,9 +147,9 @@ Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secre
 dotnet test
 ```
 
-The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **77 tests** (38 unit + 39 integration). Highlights:
-- **unit tests:** lockout rules, time-range overlap logic, working-hours validation (overlaps, split shifts, the 15-minute grid) and time-zone conversion, including daylight-saving gaps and repeated hours
-- **integration tests:** validation errors, the generic login error, lockout and unlock (using a fake clock), refresh rotation, reuse detection, **a 5-way concurrent refresh race**, forged-token rejection, role-based access, rate limiting, local-time to UTC storage of time off, and "practitioners can only edit their own schedule"
+The integration tests start a disposable MySQL 8.4 container through Testcontainers, so **Docker must be running**. Current suite: **102 tests** (51 unit + 51 integration). Highlights:
+- **unit tests:** the slot calculator (split shifts, lead time, horizon, back-to-back bookings, daylight-saving gaps), how bookings map to 15-minute slot keys, lockout rules, working-hours validation and time-zone conversion
+- **integration tests:** **two booking races with 10 simultaneous requests each**, a 5-way concurrent token refresh, refresh-token reuse detection, lockout using a fake clock, role and ownership rules, and local-time to UTC storage
 
 Each test app gets its own fresh MySQL database, so tests never share data.
 
@@ -152,7 +160,7 @@ Each test app gets its own fresh MySQL database, so tests never share data.
 - [x] Docker Compose stack and CI pipeline
 - [x] Authentication & authorisation
 - [x] Services, practitioners and schedules
-- [ ] Availability search and concurrency-safe booking
+- [x] Availability search and concurrency-safe booking
 - [ ] Booking policies, audit log, email queue
 - [ ] Deployment and live demo
 
