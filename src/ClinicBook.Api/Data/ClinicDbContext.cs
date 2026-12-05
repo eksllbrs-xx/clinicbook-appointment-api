@@ -1,3 +1,4 @@
+using ClinicBook.Domain.Bookings;
 using ClinicBook.Domain.Catalog;
 using ClinicBook.Domain.Practitioners;
 using ClinicBook.Domain.Users;
@@ -17,6 +18,8 @@ public sealed class ClinicDbContext(DbContextOptions<ClinicDbContext> options) :
     public DbSet<Practitioner> Practitioners => Set<Practitioner>();
 
     public DbSet<TimeOff> TimeOff => Set<TimeOff>();
+
+    public DbSet<Booking> Bookings => Set<Booking>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

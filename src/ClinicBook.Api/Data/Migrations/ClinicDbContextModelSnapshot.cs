@@ -19,6 +19,75 @@ namespace ClinicBook.Api.Data.Migrations
                 .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 64);
 
+            modelBuilder.Entity("ClinicBook.Domain.Bookings.Booking", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<DateTime?>("CancelledUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("EndUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<Guid>("PatientId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("PractitionerId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("ServiceId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("StartUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("PatientId", "StartUtc");
+
+                    b.HasIndex("PractitionerId", "StartUtc");
+
+                    b.ToTable("bookings", (string)null);
+                });
+
+            modelBuilder.Entity("ClinicBook.Domain.Bookings.BookingSlot", b =>
+                {
+                    b.Property<Guid>("PractitionerId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("SlotStartUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<Guid>("BookingId")
+                        .HasColumnType("char(36)");
+
+                    b.HasKey("PractitionerId", "SlotStartUtc");
+
+                    b.HasIndex("BookingId");
+
+                    b.ToTable("booking_slots", (string)null);
+                });
+
             modelBuilder.Entity("ClinicBook.Domain.Catalog.ClinicService", b =>
                 {
                     b.Property<Guid>("Id")
@@ -228,6 +297,36 @@ namespace ClinicBook.Api.Data.Migrations
                     b.ToTable("practitioner_services");
                 });
 
+            modelBuilder.Entity("ClinicBook.Domain.Bookings.Booking", b =>
+                {
+                    b.HasOne("ClinicBook.Domain.Users.User", null)
+                        .WithMany()
+                        .HasForeignKey("PatientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ClinicBook.Domain.Practitioners.Practitioner", null)
+                        .WithMany()
+                        .HasForeignKey("PractitionerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("ClinicBook.Domain.Catalog.ClinicService", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ClinicBook.Domain.Bookings.BookingSlot", b =>
+                {
+                    b.HasOne("ClinicBook.Domain.Bookings.Booking", null)
+                        .WithMany("Slots")
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("ClinicBook.Domain.Practitioners.Practitioner", b =>
                 {
                     b.HasOne("ClinicBook.Domain.Users.User", "User")
@@ -279,6 +378,11 @@ namespace ClinicBook.Api.Data.Migrations
                         .HasForeignKey("ServiceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("ClinicBook.Domain.Bookings.Booking", b =>
+                {
+                    b.Navigation("Slots");
                 });
 
             modelBuilder.Entity("ClinicBook.Domain.Practitioners.Practitioner", b =>
