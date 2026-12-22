@@ -75,7 +75,7 @@ Separately from the provider, every entity id is created by the domain (`Guid.Cr
 - `ClinicDbContext.SaveChanges` turns those events into a `booking_audit` row and, for changes the patient must hear about, an `outbox_messages` row. Both are part of **the same transaction** as the booking change, so they commit or roll back together.
 - `OutboxProcessor`, a background service, polls every 5 seconds for due messages, composes the email and hands it to `INotificationSender`. A failure schedules a retry with exponential backoff (30 s, 60 s, 120 s, …, at most 1 hour). After 5 failed attempts the message is marked failed and left for a person to inspect.
 - v1 ships a `LoggingNotificationSender` that writes the email to the log with the address masked. A real provider only needs another `INotificationSender`.
-- Each booking has a `Version` concurrency token, so two simultaneous changes to the same booking can't both succeed or both write audit rows.
+- Each booking has a `Version` concurrency token, so two simultaneous changes to the same booking can't both succeed or both write audit rows. Since ADR-007, changes also lock the booking row first, so they queue instead of deadlocking.
 
 **Consequences.**
 - Delivery is **at least once**: if the process stops after sending but before recording success, that email is sent again.
@@ -86,3 +86,13 @@ Separately from the provider, every entity id is created by the domain (`Guid.Cr
 - Integration tests cover: one email per change and none sent twice; a failing sender retried after 30 s and 60 s and given up after the configured attempts; recovery after a single failure; and no audit row or email for requests rejected with 409.
 - With the `Version` token removed, the 10-simultaneous-cancels test fails: 5 of the 9 losing requests end in a 500 error instead of a clean 409.
 - Removing the "ignore the booking being moved" rule from the availability pre-check makes the 15-minute reschedule test fail.
+
+## ADR-007: Lock the booking row before changing it
+
+**Context.** On 22 Dec 2026 a CI run failed in the 10-simultaneous-cancels test: most losing requests got a `500`, and the log showed MySQL errors "Deadlock found when trying to get lock". Run locally, the test then failed in 3 of 3 runs. A change to a booking updates the `bookings` row (status and `Version`) and, in the same transaction, inserts `booking_audit` rows that reference it by foreign key. Most likely, as in OrderFlow's identical case, each request first takes a shared lock on the booking row through the foreign-key check and then needs an exclusive lock on the same row, so two requests wait for each other and MySQL fails one of them. The `Version` token (ADR-006) kept the data correct, but a deadlock is not a concurrency conflict, so it surfaced as a `500` instead of a `409`. The test had passed in the earlier CI runs, so the timing that triggers it is not reached on every run.
+
+**Decision.** Cancel, reschedule, complete and no-show run in an explicit transaction that starts with `SELECT … FOR UPDATE` on the booking row, after the visibility check and before the booking is read. Simultaneous changes to one booking now queue on that lock. Each one reads the booking after the previous change has committed, so it sees the new status and the domain rules answer `400` (for example, "already cancelled"). The `Version` token stays as a second guard.
+
+**Consequences.** Changes to the same booking run one after another; changes to different bookings don't block each other. A reschedule holds the lock while it runs the availability pre-check, which is a few short queries. Creating a booking is unchanged: it has no existing row to lock, and the slot primary key (ADR-002) still decides races between new bookings.
+
+**Verified.** The 10-simultaneous-cancels test failed in 3 of 3 local runs before the change and passed in 3 of 3 after it; the full suite (124 tests, including the booking, reschedule and cancel races) then passed in 3 of 3 runs.

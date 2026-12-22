@@ -30,6 +30,7 @@ Small clinics often book by phone or spreadsheet, which leads to double bookings
 - **Rescheduling** to any free time, including a time that overlaps the booking's current one. The move is protected by the same database key, tested by racing one reschedule against nine new bookings
 - **Cancellation window:** patients can cancel or reschedule online until 24 hours before the appointment; practitioners and admins can always do so
 - Practitioners mark appointments **Completed** or **No-show** once they have started
+- **Simultaneous changes to one booking** (10 cancels at once, for example) queue on a row lock: one succeeds and the others get a clear `400` or `409`, never a server error ([ADR-007](docs/decisions.md#adr-007-lock-the-booking-row-before-changing-it))
 - **Audit trail** (`/api/bookings/{id}/history`): every change, who made it and when
 - **Email notifications through a transactional outbox:** the email is queued in the same database transaction as the change, then a background worker sends it with retries and exponential backoff ([ADR-006](docs/decisions.md#adr-006-audit-log-and-emails-through-a-transactional-outbox)). In this version emails are written to the log, not really sent
 - Optimistic concurrency: two simultaneous changes to the same booking cannot both succeed
