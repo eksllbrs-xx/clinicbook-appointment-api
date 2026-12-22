@@ -7,7 +7,7 @@
 
 A REST API for clinic appointment booking, built with **ASP.NET Core 10** and **MySQL**. Patients find free time slots and book them; staff manage services and schedules. The database itself **guarantees that a practitioner can never be double-booked**, even when two requests arrive at the same moment.
 
-> **Project status: 🚧 in development.** All planned API features are done: authentication, the clinic catalog, availability search, concurrency-safe booking, rescheduling, a cancellation window, an audit trail and queued email notifications. Next: deployment and a live demo. See the [roadmap](#roadmap).
+> **Project status: ✅ complete.** All planned API features are done: authentication, the clinic catalog, availability search, concurrency-safe booking, rescheduling, a cancellation window, an audit trail and queued email notifications. It runs locally with Docker Compose; it is not deployed to a public host. See the [roadmap](#roadmap).
 
 ## Why this project
 
@@ -171,7 +171,8 @@ Each test app gets its own fresh MySQL database, so tests never share data.
 - [x] Services, practitioners and schedules
 - [x] Availability search and concurrency-safe booking
 - [x] Rescheduling, cancellation window, complete / no-show, audit log, email outbox
-- [ ] Deployment and live demo
+
+Not built: deployment to a public host and a live demo. Everything runs locally with one `docker compose up`.
 
 ## License
 
