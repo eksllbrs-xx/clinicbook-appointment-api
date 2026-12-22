@@ -10,6 +10,7 @@ using ClinicBook.Domain.Users;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace ClinicBook.Api.Features.Bookings;
 
@@ -187,6 +188,7 @@ public static class BookingEndpoints
         IOptions<BookingOptions> options,
         CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var booking = await FindForChangeAsync(id, user, db, ct);
         if (booking is null)
         {
@@ -196,8 +198,12 @@ public static class BookingEndpoints
         // Throws → 400 if not confirmed, or if a patient is inside the cancellation window.
         booking.Cancel(time.GetUtcNow().UtcDateTime, ActorOf(user), options.Value.CancellationWindow, request.Reason);
 
-        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>)
-            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+        if (await SaveAsync(db, tx, ct) is { } problem)
+        {
+            return problem;
+        }
+
+        return TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
     }
 
     private static async Task<Results<Ok<BookingResponse>, NotFound, ValidationProblem, ProblemHttpResult>> Reschedule(
@@ -219,6 +225,7 @@ public static class BookingEndpoints
             });
         }
 
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var booking = await FindForChangeAsync(id, user, db, ct);
         if (booking is null)
         {
@@ -243,8 +250,12 @@ public static class BookingEndpoints
         }
 
         // 3) The guarantee: newly claimed slot rows hit the same primary key as new bookings (ADR-002).
-        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ValidationProblem, ProblemHttpResult>)
-            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+        if (await SaveAsync(db, tx, ct) is { } problem)
+        {
+            return problem;
+        }
+
+        return TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
     }
 
     private static Task<Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>> Complete(
@@ -259,6 +270,7 @@ public static class BookingEndpoints
         Guid id, ClaimsPrincipal user, ClinicDbContext db, ClinicTimeZone zone, Action<Booking> change, CancellationToken ct)
     {
         // Staff policy on the route; VisibleTo limits practitioners to their own schedule.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var booking = await FindForChangeAsync(id, user, db, ct);
         if (booking is null)
         {
@@ -267,8 +279,12 @@ public static class BookingEndpoints
 
         change(booking); // throws → 400 if not confirmed or not started yet
 
-        return await SaveAsync(db, ct) ?? (Results<Ok<BookingResponse>, NotFound, ProblemHttpResult>)
-            TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
+        if (await SaveAsync(db, tx, ct) is { } problem)
+        {
+            return problem;
+        }
+
+        return TypedResults.Ok(await QueryResponses(db, zone, db.Bookings.Where(b => b.Id == id)).SingleAsync(ct));
     }
 
     private static async Task<Results<Ok<List<BookingHistoryEntry>>, NotFound>> History(
@@ -292,22 +308,35 @@ public static class BookingEndpoints
         return TypedResults.Ok(entries);
     }
 
-    /// <summary>Loads a booking (tracked, with its slots) if the caller may see it; otherwise null → 404.</summary>
+    /// <summary>
+    /// Locks the booking row, then loads the booking (tracked, with its slots) if the caller may see it; otherwise
+    /// null → 404. Call inside a transaction. Simultaneous changes to one booking queue on the lock, and each one
+    /// reads the booking only after the previous change committed (ADR-007).
+    /// </summary>
     private static async Task<Booking?> FindForChangeAsync(Guid id, ClaimsPrincipal user, ClinicDbContext db, CancellationToken ct)
     {
-        var visible = await (await VisibleTo(user, db, ct)).AnyAsync(b => b.Id == id, ct);
-        return visible ? await db.Bookings.Include(b => b.Slots).SingleAsync(b => b.Id == id, ct) : null;
+        if (!await (await VisibleTo(user, db, ct)).AnyAsync(b => b.Id == id, ct))
+        {
+            return null;
+        }
+
+        await db.Database.SqlQuery<Guid>($"SELECT Id AS Value FROM bookings WHERE Id = {id} FOR UPDATE").ToListAsync(ct);
+        return await db.Bookings.Include(b => b.Slots).SingleAsync(b => b.Id == id, ct);
     }
 
     private static BookingActor ActorOf(ClaimsPrincipal user) =>
         new(user.GetUserId(), IsStaff: user.IsAdmin() || user.IsInRole(nameof(UserRole.Practitioner)));
 
-    /// <summary>Saves a change to an existing booking; returns a 409 problem if it lost a race, otherwise null.</summary>
-    private static async Task<ProblemHttpResult?> SaveAsync(ClinicDbContext db, CancellationToken ct)
+    /// <summary>
+    /// Saves a change to an existing booking and commits; returns a 409 problem if it lost a race (nothing is
+    /// committed), otherwise null.
+    /// </summary>
+    private static async Task<ProblemHttpResult?> SaveAsync(ClinicDbContext db, IDbContextTransaction tx, CancellationToken ct)
     {
         try
         {
             await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
             return null;
         }
         catch (DbUpdateConcurrencyException)
